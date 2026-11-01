@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -43,9 +44,9 @@ func main() {
 		}
 	}
 
-	api, err := tgbotapi.NewBotAPI(token)
+	api, err := tgbotapi.NewBotAPIWithClient(token, tgbotapi.APIEndpoint, bot.SafeClient{Client: &http.Client{}, Token: token})
 	if err != nil {
-		log.Fatalf("create telegram bot: %v", err)
+		log.Fatalf("create telegram bot: %v", bot.SanitizeError(err, token))
 	}
 
 	app, err := bot.New(api, db, bot.Config{
