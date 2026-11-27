@@ -3,6 +3,136 @@ package sqlcgen
 
 import "context"
 
+const closeOpenPolls = `-- name: CloseOpenPolls :exec
+UPDATE polls
+SET closed_at = ?
+WHERE chat_id = ? AND closed_at = ''
+`
+
+type CloseOpenPollsParams struct {
+	ClosedAt string `db:"closed_at"`
+	ChatID   int64  `db:"chat_id"`
+}
+
+func (q *Queries) CloseOpenPolls(ctx context.Context, arg CloseOpenPollsParams) error {
+	_, err := q.db.ExecContext(ctx, closeOpenPolls, arg.ClosedAt, arg.ChatID)
+	return err
+}
+
+const closePoll = `-- name: ClosePoll :exec
+UPDATE polls
+SET closed_at = ?
+WHERE poll_id = ? AND closed_at = ''
+`
+
+type ClosePollParams struct {
+	ClosedAt string `db:"closed_at"`
+	PollID   string `db:"poll_id"`
+}
+
+func (q *Queries) ClosePoll(ctx context.Context, arg ClosePollParams) error {
+	_, err := q.db.ExecContext(ctx, closePoll, arg.ClosedAt, arg.PollID)
+	return err
+}
+
+const deleteVote = `-- name: DeleteVote :exec
+DELETE FROM poll_votes
+WHERE poll_id = ? AND user_id = ?
+`
+
+type DeleteVoteParams struct {
+	PollID string `db:"poll_id"`
+	UserID int64  `db:"user_id"`
+}
+
+func (q *Queries) DeleteVote(ctx context.Context, arg DeleteVoteParams) error {
+	_, err := q.db.ExecContext(ctx, deleteVote, arg.PollID, arg.UserID)
+	return err
+}
+
+const getDutyByPoll = `-- name: GetDutyByPoll :one
+SELECT id, duty_date, poll_id, user_id, username, created_at
+FROM duty_history
+WHERE poll_id = ?
+LIMIT 1
+`
+
+func (q *Queries) GetDutyByPoll(ctx context.Context, pollID string) (DutyHistory, error) {
+	row := q.db.QueryRowContext(ctx, getDutyByPoll, pollID)
+	var i DutyHistory
+	err := row.Scan(
+		&i.ID,
+		&i.DutyDate,
+		&i.PollID,
+		&i.UserID,
+		&i.Username,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getLatestOpenPoll = `-- name: GetLatestOpenPoll :one
+SELECT poll_id, chat_id, message_id, created_at, closed_at
+FROM polls
+WHERE chat_id = ? AND closed_at = ''
+ORDER BY created_at DESC, poll_id DESC
+LIMIT 1
+`
+
+func (q *Queries) GetLatestOpenPoll(ctx context.Context, chatID int64) (Poll, error) {
+	row := q.db.QueryRowContext(ctx, getLatestOpenPoll, chatID)
+	var i Poll
+	err := row.Scan(
+		&i.PollID,
+		&i.ChatID,
+		&i.MessageID,
+		&i.CreatedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
+const getLatestPoll = `-- name: GetLatestPoll :one
+SELECT poll_id, chat_id, message_id, created_at, closed_at
+FROM polls
+WHERE chat_id = ?
+ORDER BY created_at DESC, poll_id DESC
+LIMIT 1
+`
+
+func (q *Queries) GetLatestPoll(ctx context.Context, chatID int64) (Poll, error) {
+	row := q.db.QueryRowContext(ctx, getLatestPoll, chatID)
+	var i Poll
+	err := row.Scan(
+		&i.PollID,
+		&i.ChatID,
+		&i.MessageID,
+		&i.CreatedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
+const getPoll = `-- name: GetPoll :one
+SELECT poll_id, chat_id, message_id, created_at, closed_at
+FROM polls
+WHERE poll_id = ?
+LIMIT 1
+`
+
+func (q *Queries) GetPoll(ctx context.Context, pollID string) (Poll, error) {
+	row := q.db.QueryRowContext(ctx, getPoll, pollID)
+	var i Poll
+	err := row.Scan(
+		&i.PollID,
+		&i.ChatID,
+		&i.MessageID,
+		&i.CreatedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
 const getSetting = `-- name: GetSetting :one
 SELECT value
 FROM settings
@@ -15,6 +145,125 @@ func (q *Queries) GetSetting(ctx context.Context, key string) (string, error) {
 	var value string
 	err := row.Scan(&value)
 	return value, err
+}
+
+const insertDuty = `-- name: InsertDuty :exec
+INSERT INTO duty_history (duty_date, poll_id, user_id, username, created_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (poll_id) DO NOTHING
+`
+
+type InsertDutyParams struct {
+	DutyDate  string `db:"duty_date"`
+	PollID    string `db:"poll_id"`
+	UserID    int64  `db:"user_id"`
+	Username  string `db:"username"`
+	CreatedAt string `db:"created_at"`
+}
+
+func (q *Queries) InsertDuty(ctx context.Context, arg InsertDutyParams) error {
+	_, err := q.db.ExecContext(ctx, insertDuty,
+		arg.DutyDate,
+		arg.PollID,
+		arg.UserID,
+		arg.Username,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const insertPoll = `-- name: InsertPoll :exec
+INSERT INTO polls (poll_id, chat_id, message_id, created_at, closed_at)
+VALUES (?, ?, ?, ?, '')
+`
+
+type InsertPollParams struct {
+	PollID    string `db:"poll_id"`
+	ChatID    int64  `db:"chat_id"`
+	MessageID int64  `db:"message_id"`
+	CreatedAt string `db:"created_at"`
+}
+
+func (q *Queries) InsertPoll(ctx context.Context, arg InsertPollParams) error {
+	_, err := q.db.ExecContext(ctx, insertPoll,
+		arg.PollID,
+		arg.ChatID,
+		arg.MessageID,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const listDutyHistory = `-- name: ListDutyHistory :many
+SELECT id, duty_date, poll_id, user_id, username, created_at
+FROM duty_history
+ORDER BY duty_date ASC, id ASC
+`
+
+func (q *Queries) ListDutyHistory(ctx context.Context) ([]DutyHistory, error) {
+	rows, err := q.db.QueryContext(ctx, listDutyHistory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DutyHistory
+	for rows.Next() {
+		var i DutyHistory
+		if err := rows.Scan(
+			&i.ID,
+			&i.DutyDate,
+			&i.PollID,
+			&i.UserID,
+			&i.Username,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVotesByPoll = `-- name: ListVotesByPoll :many
+SELECT poll_id, user_id, username, option_ids, updated_at
+FROM poll_votes
+WHERE poll_id = ?
+ORDER BY user_id ASC
+`
+
+func (q *Queries) ListVotesByPoll(ctx context.Context, pollID string) ([]PollVote, error) {
+	rows, err := q.db.QueryContext(ctx, listVotesByPoll, pollID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PollVote
+	for rows.Next() {
+		var i PollVote
+		if err := rows.Scan(
+			&i.PollID,
+			&i.UserID,
+			&i.Username,
+			&i.OptionIDs,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setSetting = `-- name: SetSetting :exec
@@ -30,5 +279,111 @@ type SetSettingParams struct {
 
 func (q *Queries) SetSetting(ctx context.Context, arg SetSettingParams) error {
 	_, err := q.db.ExecContext(ctx, setSetting, arg.Key, arg.Value)
+	return err
+}
+
+const upsertVote = `-- name: UpsertVote :exec
+INSERT INTO poll_votes (poll_id, user_id, username, option_ids, updated_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (poll_id, user_id) DO UPDATE SET
+    username = excluded.username,
+    option_ids = excluded.option_ids,
+    updated_at = excluded.updated_at
+`
+
+type UpsertVoteParams struct {
+	PollID    string `db:"poll_id"`
+	UserID    int64  `db:"user_id"`
+	Username  string `db:"username"`
+	OptionIDs string `db:"option_ids"`
+	UpdatedAt string `db:"updated_at"`
+}
+
+const deleteKnownVoter = `-- name: DeleteKnownVoter :exec
+DELETE FROM known_voters
+WHERE chat_id = ? AND user_id = ?
+`
+
+type DeleteKnownVoterParams struct {
+	ChatID int64 `db:"chat_id"`
+	UserID int64 `db:"user_id"`
+}
+
+func (q *Queries) DeleteKnownVoter(ctx context.Context, arg DeleteKnownVoterParams) error {
+	_, err := q.db.ExecContext(ctx, deleteKnownVoter, arg.ChatID, arg.UserID)
+	return err
+}
+
+const listKnownVoters = `-- name: ListKnownVoters :many
+SELECT chat_id, user_id, username, first_seen_at, last_seen_at
+FROM known_voters
+WHERE chat_id = ?
+ORDER BY user_id ASC
+`
+
+func (q *Queries) ListKnownVoters(ctx context.Context, chatID int64) ([]KnownVoter, error) {
+	rows, err := q.db.QueryContext(ctx, listKnownVoters, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KnownVoter
+	for rows.Next() {
+		var i KnownVoter
+		if err := rows.Scan(
+			&i.ChatID,
+			&i.UserID,
+			&i.Username,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const upsertKnownVoter = `-- name: UpsertKnownVoter :exec
+INSERT INTO known_voters (chat_id, user_id, username, first_seen_at, last_seen_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (chat_id, user_id) DO UPDATE SET
+    username = CASE WHEN excluded.username != '' THEN excluded.username ELSE known_voters.username END,
+    last_seen_at = excluded.last_seen_at
+`
+
+type UpsertKnownVoterParams struct {
+	ChatID      int64  `db:"chat_id"`
+	UserID      int64  `db:"user_id"`
+	Username    string `db:"username"`
+	FirstSeenAt string `db:"first_seen_at"`
+	LastSeenAt  string `db:"last_seen_at"`
+}
+
+func (q *Queries) UpsertKnownVoter(ctx context.Context, arg UpsertKnownVoterParams) error {
+	_, err := q.db.ExecContext(ctx, upsertKnownVoter,
+		arg.ChatID,
+		arg.UserID,
+		arg.Username,
+		arg.FirstSeenAt,
+		arg.LastSeenAt,
+	)
+	return err
+}
+
+func (q *Queries) UpsertVote(ctx context.Context, arg UpsertVoteParams) error {
+	_, err := q.db.ExecContext(ctx, upsertVote,
+		arg.PollID,
+		arg.UserID,
+		arg.Username,
+		arg.OptionIDs,
+		arg.UpdatedAt,
+	)
 	return err
 }

@@ -49,10 +49,24 @@ func main() {
 		log.Fatalf("create telegram bot: %v", bot.SanitizeError(err, token))
 	}
 
+	sessionHour, sessionMinute, err := bot.ParseClock(envOr("SESSION_START", "11:00"))
+	if err != nil {
+		log.Fatalf("SESSION_START: %v", err)
+	}
+	sessionMinutes, err := bot.ParseMinutes(envOr("SESSION_DURATION_MINUTES", "45"))
+	if err != nil {
+		log.Fatalf("SESSION_DURATION_MINUTES: %v", err)
+	}
+
 	app, err := bot.New(api, db, bot.Config{
 		SchedulerEnabled: envBool("POLL_SCHEDULER_ENABLED", true),
 		CronSpec:         envOr("POLL_CRON", "0 12 * * 5"),
 		Timezone:         envOr("TIMEZONE", "Europe/Moscow"),
+		ScheduleEnabled:  envBool("SCHEDULE_ENABLED", true),
+		ScheduleCron:     envOr("SCHEDULE_CRON", "0 18 * * 5"),
+		SessionHour:      sessionHour,
+		SessionMinute:    sessionMinute,
+		SessionMinutes:   sessionMinutes,
 	})
 	if err != nil {
 		log.Fatalf("configure bot: %v", err)

@@ -8,3 +8,88 @@ LIMIT 1;
 INSERT INTO settings (key, value)
 VALUES (sqlc.arg(key), sqlc.arg(value))
 ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+
+-- name: CloseOpenPolls :exec
+UPDATE polls
+SET closed_at = sqlc.arg(closed_at)
+WHERE chat_id = sqlc.arg(chat_id) AND closed_at = '';
+
+-- name: InsertPoll :exec
+INSERT INTO polls (poll_id, chat_id, message_id, created_at, closed_at)
+VALUES (sqlc.arg(poll_id), sqlc.arg(chat_id), sqlc.arg(message_id), sqlc.arg(created_at), '');
+
+-- name: GetPoll :one
+SELECT poll_id, chat_id, message_id, created_at, closed_at
+FROM polls
+WHERE poll_id = sqlc.arg(poll_id)
+LIMIT 1;
+
+-- name: GetLatestOpenPoll :one
+SELECT poll_id, chat_id, message_id, created_at, closed_at
+FROM polls
+WHERE chat_id = sqlc.arg(chat_id) AND closed_at = ''
+ORDER BY created_at DESC, poll_id DESC
+LIMIT 1;
+
+-- name: GetLatestPoll :one
+SELECT poll_id, chat_id, message_id, created_at, closed_at
+FROM polls
+WHERE chat_id = sqlc.arg(chat_id)
+ORDER BY created_at DESC, poll_id DESC
+LIMIT 1;
+
+-- name: ClosePoll :exec
+UPDATE polls
+SET closed_at = sqlc.arg(closed_at)
+WHERE poll_id = sqlc.arg(poll_id) AND closed_at = '';
+
+-- name: UpsertVote :exec
+INSERT INTO poll_votes (poll_id, user_id, username, option_ids, updated_at)
+VALUES (sqlc.arg(poll_id), sqlc.arg(user_id), sqlc.arg(username), sqlc.arg(option_ids), sqlc.arg(updated_at))
+ON CONFLICT (poll_id, user_id) DO UPDATE SET
+    username = excluded.username,
+    option_ids = excluded.option_ids,
+    updated_at = excluded.updated_at;
+
+-- name: DeleteVote :exec
+DELETE FROM poll_votes
+WHERE poll_id = sqlc.arg(poll_id) AND user_id = sqlc.arg(user_id);
+
+-- name: ListVotesByPoll :many
+SELECT poll_id, user_id, username, option_ids, updated_at
+FROM poll_votes
+WHERE poll_id = sqlc.arg(poll_id)
+ORDER BY user_id ASC;
+
+-- name: UpsertKnownVoter :exec
+INSERT INTO known_voters (chat_id, user_id, username, first_seen_at, last_seen_at)
+VALUES (sqlc.arg(chat_id), sqlc.arg(user_id), sqlc.arg(username), sqlc.arg(first_seen_at), sqlc.arg(last_seen_at))
+ON CONFLICT (chat_id, user_id) DO UPDATE SET
+    username = CASE WHEN excluded.username != '' THEN excluded.username ELSE known_voters.username END,
+    last_seen_at = excluded.last_seen_at;
+
+-- name: DeleteKnownVoter :exec
+DELETE FROM known_voters
+WHERE chat_id = sqlc.arg(chat_id) AND user_id = sqlc.arg(user_id);
+
+-- name: ListKnownVoters :many
+SELECT chat_id, user_id, username, first_seen_at, last_seen_at
+FROM known_voters
+WHERE chat_id = sqlc.arg(chat_id)
+ORDER BY user_id ASC;
+
+-- name: ListDutyHistory :many
+SELECT id, duty_date, poll_id, user_id, username, created_at
+FROM duty_history
+ORDER BY duty_date ASC, id ASC;
+
+-- name: GetDutyByPoll :one
+SELECT id, duty_date, poll_id, user_id, username, created_at
+FROM duty_history
+WHERE poll_id = sqlc.arg(poll_id)
+LIMIT 1;
+
+-- name: InsertDuty :exec
+INSERT INTO duty_history (duty_date, poll_id, user_id, username, created_at)
+VALUES (sqlc.arg(duty_date), sqlc.arg(poll_id), sqlc.arg(user_id), sqlc.arg(username), sqlc.arg(created_at))
+ON CONFLICT (poll_id) DO NOTHING;
