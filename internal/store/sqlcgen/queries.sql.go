@@ -35,6 +35,16 @@ func (q *Queries) ClosePoll(ctx context.Context, arg ClosePollParams) error {
 	return err
 }
 
+const deleteDutyByPoll = `-- name: DeleteDutyByPoll :exec
+DELETE FROM duty_history
+WHERE poll_id = ?
+`
+
+func (q *Queries) DeleteDutyByPoll(ctx context.Context, pollID string) error {
+	_, err := q.db.ExecContext(ctx, deleteDutyByPoll, pollID)
+	return err
+}
+
 const deleteVote = `-- name: DeleteVote :exec
 DELETE FROM poll_votes
 WHERE poll_id = ? AND user_id = ?
@@ -51,7 +61,7 @@ func (q *Queries) DeleteVote(ctx context.Context, arg DeleteVoteParams) error {
 }
 
 const getDutyByPoll = `-- name: GetDutyByPoll :one
-SELECT id, duty_date, poll_id, user_id, username, created_at
+SELECT id, duty_date, poll_id, user_id, username, vote_state, created_at
 FROM duty_history
 WHERE poll_id = ?
 LIMIT 1
@@ -66,6 +76,7 @@ func (q *Queries) GetDutyByPoll(ctx context.Context, pollID string) (DutyHistory
 		&i.PollID,
 		&i.UserID,
 		&i.Username,
+		&i.VoteState,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -148,9 +159,14 @@ func (q *Queries) GetSetting(ctx context.Context, key string) (string, error) {
 }
 
 const insertDuty = `-- name: InsertDuty :exec
-INSERT INTO duty_history (duty_date, poll_id, user_id, username, created_at)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT (poll_id) DO NOTHING
+INSERT INTO duty_history (duty_date, poll_id, user_id, username, vote_state, created_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (poll_id) DO UPDATE SET
+    duty_date = excluded.duty_date,
+    user_id = excluded.user_id,
+    username = excluded.username,
+    vote_state = excluded.vote_state,
+    created_at = excluded.created_at
 `
 
 type InsertDutyParams struct {
@@ -158,6 +174,7 @@ type InsertDutyParams struct {
 	PollID    string `db:"poll_id"`
 	UserID    int64  `db:"user_id"`
 	Username  string `db:"username"`
+	VoteState string `db:"vote_state"`
 	CreatedAt string `db:"created_at"`
 }
 
@@ -167,6 +184,7 @@ func (q *Queries) InsertDuty(ctx context.Context, arg InsertDutyParams) error {
 		arg.PollID,
 		arg.UserID,
 		arg.Username,
+		arg.VoteState,
 		arg.CreatedAt,
 	)
 	return err
@@ -195,7 +213,7 @@ func (q *Queries) InsertPoll(ctx context.Context, arg InsertPollParams) error {
 }
 
 const listDutyHistory = `-- name: ListDutyHistory :many
-SELECT id, duty_date, poll_id, user_id, username, created_at
+SELECT id, duty_date, poll_id, user_id, username, vote_state, created_at
 FROM duty_history
 ORDER BY duty_date ASC, id ASC
 `
@@ -215,6 +233,7 @@ func (q *Queries) ListDutyHistory(ctx context.Context) ([]DutyHistory, error) {
 			&i.PollID,
 			&i.UserID,
 			&i.Username,
+			&i.VoteState,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err

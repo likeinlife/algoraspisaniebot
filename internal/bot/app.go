@@ -521,8 +521,12 @@ func (a *App) scheduleFromVotes(ctx context.Context, pollID string, members []Pa
 		return "", nil, err
 	}
 	now := time.Now().In(a.loc)
-	plan, err := planWeekend(now, a.cfg.SessionHour, a.cfg.SessionMinute, a.cfg.SessionMinutes, filterBallots(ballotsFromVotes(votes), members))
+	ballots := filterBallots(ballotsFromVotes(votes), members)
+	plan, err := planWeekend(now, a.cfg.SessionHour, a.cfg.SessionMinute, a.cfg.SessionMinutes, ballots)
 	if errors.Is(err, errNoDayVotes) || errors.Is(err, errNotEnoughPeople) {
+		if clearErr := a.store.DeleteDuty(ctx, pollID); clearErr != nil {
+			return "", nil, clearErr
+		}
 		if commit {
 			if closeErr := a.store.ClosePoll(ctx, pollID, now.UTC()); closeErr != nil {
 				return "", nil, closeErr
@@ -540,6 +544,10 @@ func (a *App) scheduleFromVotes(ctx context.Context, pollID string, members []Pa
 	if err != nil {
 		return "", nil, err
 	}
+	duty, err := a.rememberDuty(ctx, pollID, plan, ballots, now)
+	if err != nil {
+		return "", nil, err
+	}
 	if commit {
 		if err := a.store.ClosePoll(ctx, pollID, now.UTC()); err != nil {
 			return "", nil, err
@@ -548,8 +556,50 @@ func (a *App) scheduleFromVotes(ctx context.Context, pollID string, members []Pa
 	for _, day := range plan.Days {
 		log.Printf("schedule day: poll_id=%s date=%s people=%d", pollID, day.Date.Format("2006-01-02"), len(day.People))
 	}
-	text, entities := formatWeekend(plan, a.cfg.SessionHour, a.cfg.SessionMinute, a.cfg.SessionMinutes)
+	log.Printf("schedule duty: poll_id=%s user_id=%d", pollID, duty.ID)
+	text, entities := formatWeekend(plan, duty, a.cfg.SessionHour, a.cfg.SessionMinute, a.cfg.SessionMinutes)
 	return text, entities, nil
+}
+
+// rememberDuty reuses the duty stored for this poll when the votes are unchanged
+// and that person is still scheduled. Otherwise it selects from the current pool
+// and replaces the stored choice. created_at stays put while the same person remains.
+func (a *App) rememberDuty(ctx context.Context, pollID string, plan weekendPlan, ballots []ballot, now time.Time) (Participant, error) {
+	history, err := a.store.ListDuty(ctx)
+	if err != nil {
+		return Participant{}, err
+	}
+	stored, found, err := a.store.DutyByPoll(ctx, pollID)
+	if err != nil {
+		return Participant{}, err
+	}
+	var storedPtr *store.DutyAssignment
+	if found {
+		storedPtr = &stored
+	}
+	state := voteState(ballots)
+	duty, replaced, err := resolveDuty(dutyPool(plan), state, storedPtr, historyWithoutPoll(history, pollID))
+	if err != nil {
+		return Participant{}, err
+	}
+	date := plan.Days[0].Date.Format("2006-01-02")
+	createdAt := now.UTC()
+	if found && duty.ID == stored.UserID {
+		createdAt = stored.CreatedAt
+	}
+	if !found || replaced || stored.DutyDate != date || stored.Username != duty.Username || stored.UserID != duty.ID || stored.VoteState != state {
+		if err := a.store.SaveDuty(ctx, store.DutyAssignment{
+			DutyDate:  date,
+			PollID:    pollID,
+			UserID:    duty.ID,
+			Username:  duty.Username,
+			VoteState: state,
+			CreatedAt: createdAt,
+		}); err != nil {
+			return Participant{}, err
+		}
+	}
+	return duty, nil
 }
 
 func (a *App) refreshMembers(ctx context.Context, chatID int64) ([]Participant, error) {

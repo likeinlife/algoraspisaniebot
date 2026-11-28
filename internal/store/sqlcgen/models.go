@@ -7,6 +7,7 @@ type DutyHistory struct {
 	PollID    string `db:"poll_id"`
 	UserID    int64  `db:"user_id"`
 	Username  string `db:"username"`
+	VoteState string `db:"vote_state"`
 	CreatedAt string `db:"created_at"`
 }
 

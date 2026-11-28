@@ -88,6 +88,7 @@ func TestPollVotesAndDutyHistory(t *testing.T) {
 		PollID:    "poll-2",
 		UserID:    10,
 		Username:  "alice2",
+		VoteState: "10=0",
 		CreatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
@@ -97,7 +98,8 @@ func TestPollVotesAndDutyHistory(t *testing.T) {
 		PollID:    "poll-2",
 		UserID:    99,
 		Username:  "other",
-		CreatedAt: now,
+		VoteState: "10=0;99=1",
+		CreatedAt: now.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,12 +107,18 @@ func TestPollVotesAndDutyHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history) != 1 || history[0].UserID != 10 || history[0].PollID != "poll-2" {
+	if len(history) != 1 || history[0].UserID != 99 || history[0].PollID != "poll-2" || history[0].VoteState != "10=0;99=1" {
 		t.Fatalf("history: %+v", history)
 	}
 	got, found, err := db.DutyByPoll(ctx, "poll-2")
-	if err != nil || !found || got.UserID != 10 {
+	if err != nil || !found || got.UserID != 99 || got.VoteState != "10=0;99=1" {
 		t.Fatalf("duty: %+v found=%t err=%v", got, found, err)
+	}
+	if err := db.DeleteDuty(ctx, "poll-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := db.DutyByPoll(ctx, "poll-2"); err != nil || found {
+		t.Fatalf("deleted duty: found=%t err=%v", found, err)
 	}
 	if err := db.RememberVoter(ctx, KnownVoter{ChatID: 7, UserID: 11, Username: "bob", LastSeen: now}); err != nil {
 		t.Fatal(err)

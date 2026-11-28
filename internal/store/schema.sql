@@ -36,5 +36,6 @@ CREATE TABLE IF NOT EXISTS duty_history (
     poll_id TEXT NOT NULL UNIQUE,
     user_id INTEGER NOT NULL,
     username TEXT NOT NULL,
+    vote_state TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );

@@ -293,6 +293,75 @@ func selectDuty(candidates []Participant, history []store.DutyAssignment) (Parti
 	return candidates[best], nil
 }
 
+// voteState is the voting snapshot that a duty choice belongs to.
+// Order and display names do not change it. Only who voted and for what does.
+func voteState(votes []ballot) string {
+	copied := append([]ballot(nil), votes...)
+	sort.Slice(copied, func(i, j int) bool { return copied[i].UserID < copied[j].UserID })
+	parts := make([]string, len(copied))
+	for i, vote := range copied {
+		ids := make([]int, 0, len(vote.Options))
+		for id := range vote.Options {
+			ids = append(ids, id)
+		}
+		parts[i] = strconv.FormatInt(vote.UserID, 10) + "=" + encodeOptions(ids)
+	}
+	return strings.Join(parts, ";")
+}
+
+// dutyPool is everyone placed on a published day. A person left off the
+// schedule, including a day that had only one voter, is not a candidate.
+func dutyPool(plan weekendPlan) []Participant {
+	var pool []Participant
+	seen := map[int64]struct{}{}
+	for _, day := range plan.Days {
+		for _, person := range day.People {
+			if person.ID == 0 {
+				continue
+			}
+			if _, ok := seen[person.ID]; ok {
+				continue
+			}
+			seen[person.ID] = struct{}{}
+			pool = append(pool, person)
+		}
+	}
+	sortParticipants(pool)
+	return pool
+}
+
+// resolveDuty keeps the person already stored for this vote state while they
+// remain in the pool. A different vote state, or a stored person who is no
+// longer in the pool, selects again. history must omit the current poll, so a
+// new choice rotates against earlier polls only.
+// The bool reports whether this is a new selection.
+func resolveDuty(pool []Participant, state string, stored *store.DutyAssignment, history []store.DutyAssignment) (Participant, bool, error) {
+	if stored != nil && stored.VoteState == state {
+		person := Participant{ID: stored.UserID, Username: stored.Username}
+		for _, candidate := range pool {
+			if samePerson(person, candidate) {
+				return candidate, false, nil
+			}
+		}
+	}
+	picked, err := selectDuty(pool, history)
+	if err != nil {
+		return Participant{}, false, err
+	}
+	return picked, true, nil
+}
+
+func historyWithoutPoll(history []store.DutyAssignment, pollID string) []store.DutyAssignment {
+	out := make([]store.DutyAssignment, 0, len(history))
+	for _, item := range history {
+		if item.PollID == pollID {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 func dutyLess(a, b dutyStats) bool {
 	if a.seen != b.seen {
 		return !a.seen
@@ -386,7 +455,7 @@ func presentPeople(people []Participant) map[int64]Participant {
 	return set
 }
 
-func formatWeekend(plan weekendPlan, hour, minute, duration int) (string, []tgbotapi.MessageEntity) {
+func formatWeekend(plan weekendPlan, duty Participant, hour, minute, duration int) (string, []tgbotapi.MessageEntity) {
 	var b mentionBuilder
 	for i, day := range plan.Days {
 		if i > 0 {
@@ -403,6 +472,10 @@ func formatWeekend(plan weekendPlan, hour, minute, duration int) (string, []tgbo
 				b.mention(line.right)
 			}
 		}
+	}
+	if duty.ID != 0 || duty.Username != "" || duty.FirstName != "" {
+		b.text("\n\nДежурный: ")
+		b.mention(duty)
 	}
 	return b.done()
 }

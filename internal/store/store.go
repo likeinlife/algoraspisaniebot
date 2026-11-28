@@ -64,17 +64,18 @@ func migrate(ctx context.Context, db *sqlx.DB) error {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
-	return ensureDutyPollColumn(ctx, db)
+	return ensureDutyColumns(ctx, db)
 }
 
-// ensureDutyPollColumn upgrades a duty_history table created before poll_id existed.
-func ensureDutyPollColumn(ctx context.Context, db *sqlx.DB) error {
+// ensureDutyColumns upgrades a duty_history table created before poll_id or vote_state existed.
+func ensureDutyColumns(ctx context.Context, db *sqlx.DB) error {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(duty_history)`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	found := false
+	hasPoll := false
+	hasVoteState := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, colType string
@@ -82,8 +83,11 @@ func ensureDutyPollColumn(ctx context.Context, db *sqlx.DB) error {
 		if err := rows.Scan(&cid, &name, &colType, &notnull, &dflt, &pk); err != nil {
 			return err
 		}
-		if name == "poll_id" {
-			found = true
+		switch name {
+		case "poll_id":
+			hasPoll = true
+		case "vote_state":
+			hasVoteState = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -92,14 +96,18 @@ func ensureDutyPollColumn(ctx context.Context, db *sqlx.DB) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	if found {
-		return nil
+	if !hasPoll {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE duty_history ADD COLUMN poll_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add duty_history.poll_id: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS duty_history_poll_id_idx ON duty_history(poll_id)`); err != nil {
+			return fmt.Errorf("index duty_history.poll_id: %w", err)
+		}
 	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE duty_history ADD COLUMN poll_id TEXT NOT NULL DEFAULT ''`); err != nil {
-		return fmt.Errorf("add duty_history.poll_id: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS duty_history_poll_id_idx ON duty_history(poll_id)`); err != nil {
-		return fmt.Errorf("index duty_history.poll_id: %w", err)
+	if !hasVoteState {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE duty_history ADD COLUMN vote_state TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add duty_history.vote_state: %w", err)
+		}
 	}
 	return nil
 }
@@ -151,6 +159,7 @@ type DutyAssignment struct {
 	PollID    string
 	UserID    int64
 	Username  string
+	VoteState string
 	CreatedAt time.Time
 }
 
@@ -343,8 +352,13 @@ func (s *Store) SaveDuty(ctx context.Context, item DutyAssignment) error {
 		PollID:    item.PollID,
 		UserID:    item.UserID,
 		Username:  item.Username,
+		VoteState: item.VoteState,
 		CreatedAt: formatTime(item.CreatedAt),
 	})
+}
+
+func (s *Store) DeleteDuty(ctx context.Context, pollID string) error {
+	return s.queries.DeleteDutyByPoll(ctx, pollID)
 }
 
 func onePoll(row sqlcgen.Poll, err error) (Poll, bool, error) {
@@ -378,6 +392,7 @@ func dutyFromRow(row sqlcgen.DutyHistory) (DutyAssignment, error) {
 		PollID:    row.PollID,
 		UserID:    row.UserID,
 		Username:  row.Username,
+		VoteState: row.VoteState,
 		CreatedAt: created,
 	}, nil
 }

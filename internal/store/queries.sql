@@ -79,17 +79,26 @@ WHERE chat_id = sqlc.arg(chat_id)
 ORDER BY user_id ASC;
 
 -- name: ListDutyHistory :many
-SELECT id, duty_date, poll_id, user_id, username, created_at
+SELECT id, duty_date, poll_id, user_id, username, vote_state, created_at
 FROM duty_history
 ORDER BY duty_date ASC, id ASC;
 
 -- name: GetDutyByPoll :one
-SELECT id, duty_date, poll_id, user_id, username, created_at
+SELECT id, duty_date, poll_id, user_id, username, vote_state, created_at
 FROM duty_history
 WHERE poll_id = sqlc.arg(poll_id)
 LIMIT 1;
 
 -- name: InsertDuty :exec
-INSERT INTO duty_history (duty_date, poll_id, user_id, username, created_at)
-VALUES (sqlc.arg(duty_date), sqlc.arg(poll_id), sqlc.arg(user_id), sqlc.arg(username), sqlc.arg(created_at))
-ON CONFLICT (poll_id) DO NOTHING;
+INSERT INTO duty_history (duty_date, poll_id, user_id, username, vote_state, created_at)
+VALUES (sqlc.arg(duty_date), sqlc.arg(poll_id), sqlc.arg(user_id), sqlc.arg(username), sqlc.arg(vote_state), sqlc.arg(created_at))
+ON CONFLICT (poll_id) DO UPDATE SET
+    duty_date = excluded.duty_date,
+    user_id = excluded.user_id,
+    username = excluded.username,
+    vote_state = excluded.vote_state,
+    created_at = excluded.created_at;
+
+-- name: DeleteDutyByPoll :exec
+DELETE FROM duty_history
+WHERE poll_id = sqlc.arg(poll_id);

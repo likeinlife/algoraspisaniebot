@@ -137,6 +137,54 @@ func ids(plan weekendPlan, day time.Weekday) string {
 	return ""
 }
 
+func TestVoteStateIgnoresOrderAndNames(t *testing.T) {
+	left := voteState([]ballot{
+		dayVote(2, "Борис", optionSunday, optionSaturday),
+		dayVote(1, "Анна", optionSaturday),
+	})
+	right := voteState([]ballot{
+		dayVote(1, "Вера", optionSaturday),
+		dayVote(2, "Галя", optionSaturday, optionSunday),
+	})
+	if left != right || left != "1=0;2=0,1" {
+		t.Fatalf("state: %q vs %q", left, right)
+	}
+}
+
+func TestResolveDutyRemembersChoiceUntilVotesChange(t *testing.T) {
+	pool := []Participant{
+		{ID: 2, FirstName: "Борис", Username: "bob"},
+		{ID: 3, FirstName: "Вера", Username: "cara"},
+	}
+	history := []store.DutyAssignment{
+		{PollID: "older", UserID: 2, Username: "bob", CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	state := voteState([]ballot{dayVote(2, "Борис", optionSaturday), dayVote(3, "Вера", optionSaturday)})
+	stored := &store.DutyAssignment{PollID: "current", UserID: 2, Username: "bob", VoteState: state}
+	picked, replaced, err := resolveDuty(pool, state, stored, historyWithoutPoll(append(history, *stored), "current"))
+	if err != nil || replaced || picked.ID != 2 || picked.FirstName != "Борис" {
+		t.Fatalf("kept: %+v replaced=%t err=%v", picked, replaced, err)
+	}
+
+	changed := voteState([]ballot{
+		dayVote(3, "Вера", optionSunday),
+		dayVote(4, "Галя", optionSunday),
+	})
+	newPool := dutyPool(weekendPlan{Days: []daySchedule{{People: []Participant{
+		{ID: 4, FirstName: "Галя"},
+		{ID: 3, FirstName: "Вера"},
+	}}}})
+	picked, replaced, err = resolveDuty(newPool, changed, stored, history)
+	if err != nil || !replaced || picked.ID != 3 {
+		t.Fatalf("reselected: %+v replaced=%t err=%v pool=%+v", picked, replaced, err, newPool)
+	}
+
+	picked, replaced, err = resolveDuty(newPool, state, stored, history)
+	if err != nil || !replaced || picked.ID != 3 {
+		t.Fatalf("left the pool: %+v replaced=%t err=%v", picked, replaced, err)
+	}
+}
+
 func TestSelectDutyRotatesAmongCandidates(t *testing.T) {
 	candidates := []Participant{{ID: 2, Username: "bob"}, {ID: 3, Username: "cara"}}
 	history := []store.DutyAssignment{
@@ -187,12 +235,12 @@ func TestFormatWeekendRotatesPair(t *testing.T) {
 			{ID: 2, FirstName: "Мадихан"},
 		},
 	}}}
-	text, entities := formatWeekend(plan, 11, 0, 45)
-	want := "Вск 22\n\n11:00 Вадим - Мадихан\n11:45 Мадихан - Вадим"
+	text, entities := formatWeekend(plan, plan.Days[0].People[0], 11, 0, 45)
+	want := "Вск 22\n\n11:00 Вадим - Мадихан\n11:45 Мадихан - Вадим\n\nДежурный: Вадим"
 	if text != want {
 		t.Fatalf("text:\n%s\nwant:\n%s", text, want)
 	}
-	if len(entities) != 4 {
+	if len(entities) != 5 {
 		t.Fatalf("entities: %+v", entities)
 	}
 	if entityText(text, entities[0]) != "Вадим" || entities[0].User.ID != 1 {
@@ -200,6 +248,9 @@ func TestFormatWeekendRotatesPair(t *testing.T) {
 	}
 	if entityText(text, entities[1]) != "Мадихан" || entities[1].User.ID != 2 {
 		t.Fatalf("second mention: %+v %q", entities[1], entityText(text, entities[1]))
+	}
+	if entityText(text, entities[4]) != "Вадим" || entities[4].User.ID != 1 {
+		t.Fatalf("duty mention: %+v %q", entities[4], entityText(text, entities[4]))
 	}
 }
 
