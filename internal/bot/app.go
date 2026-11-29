@@ -23,7 +23,9 @@ const (
 		"/schedule_now — закрыть опрос и прислать расписание\n" +
 		"/test_schedule — расписание по последнему голосованию, опрос не закрывается\n" +
 		"/save_poll — ответом на опрос сохранить его для теста\n" +
-		"/duty — последний дежурный и история"
+		"/duty — последний дежурный и история\n" +
+		"/stats — голоса за четыре недели и новые пары за месяц\n" +
+		"В личке администратору доступны /stats и /sandbox."
 	voteSettleDelay = 2 * time.Second
 )
 
@@ -46,8 +48,9 @@ type App struct {
 	loc        *time.Location
 	voteSettle time.Duration
 
-	mu         sync.Mutex
-	finalizing bool
+	publicationMu sync.Mutex
+	mu            sync.Mutex
+	finalizing    bool
 }
 
 func New(api *tgbotapi.BotAPI, db *store.Store, cfg Config) (*App, error) {
@@ -78,9 +81,12 @@ func New(api *tgbotapi.BotAPI, db *store.Store, cfg Config) (*App, error) {
 		}
 	}
 	if cfg.ScheduleEnabled {
-		if _, err := c.AddFunc(cfg.ScheduleCron, app.publishSchedule); err != nil {
+		schedule, err := cron.ParseStandard(cfg.ScheduleCron)
+		if err != nil {
 			return nil, fmt.Errorf("parse SCHEDULE_CRON: %w", err)
 		}
+		c.Schedule(schedule, cron.FuncJob(app.publishSchedule))
+		c.Schedule(cron.Every(time.Minute), cron.FuncJob(func() { app.checkReminder(schedule) }))
 	}
 	app.cron = c
 	return app, nil
@@ -192,6 +198,9 @@ func (a *App) handleMessage(ctx context.Context, message *tgbotapi.Message) erro
 	if command == "" || (!message.IsCommand() && !knownCommand(command)) {
 		return nil
 	}
+	if message.Chat.Type == "private" {
+		return a.handlePrivate(ctx, message, command)
+	}
 	if message.Chat.Type != "group" && message.Chat.Type != "supergroup" {
 		return nil
 	}
@@ -232,6 +241,10 @@ func (a *App) handleMessage(ctx context.Context, message *tgbotapi.Message) erro
 		return nil
 	case "save_poll":
 		return a.saveRepliedPoll(ctx, message)
+	case "stats":
+		return a.stats(ctx, chatID, chatID, nil)
+	case "sandbox":
+		return a.send(chatID, "Откройте личку бота и отправьте /sandbox.")
 	case "duty":
 		text, entities, err := a.dutyReport(ctx)
 		if err != nil {
@@ -246,7 +259,7 @@ func (a *App) handleMessage(ctx context.Context, message *tgbotapi.Message) erro
 
 func knownCommand(command string) bool {
 	switch command {
-	case "chat_id", "start", "help", "poll_now", "schedule_now", "test_schedule", "save_poll", "duty":
+	case "chat_id", "start", "help", "poll_now", "schedule_now", "test_schedule", "save_poll", "duty", "stats", "sandbox":
 		return true
 	default:
 		return false
@@ -342,7 +355,7 @@ func (a *App) publishPollToConfiguredChat(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	members, err := a.refreshMembers(ctx, chatID)
+	members, err := a.groupMembers(ctx, chatID, true)
 	if err != nil {
 		return err
 	}
@@ -405,6 +418,8 @@ func (a *App) runSchedule(report bool) {
 }
 
 func (a *App) publishScheduleToConfiguredChat(ctx context.Context) error {
+	a.publicationMu.Lock()
+	defer a.publicationMu.Unlock()
 	chatID, err := a.configuredChat(ctx)
 	if err != nil {
 		return err
@@ -414,46 +429,33 @@ func (a *App) publishScheduleToConfiguredChat(ctx context.Context) error {
 		return err
 	}
 	if !found {
-		return a.resendClosedSchedule(ctx, chatID)
+		poll, found, err = a.store.LatestPoll(ctx, chatID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errNoPoll
+		}
+	} else {
+		if _, err := a.api.Send(tgbotapi.NewStopPoll(chatID, int(poll.MessageID))); err != nil {
+			log.Printf("stop poll %s: %v", poll.ID, err)
+		}
+		if err := a.waitVotes(ctx); err != nil {
+			return err
+		}
 	}
-	if _, err := a.api.Send(tgbotapi.NewStopPoll(chatID, int(poll.MessageID))); err != nil {
-		log.Printf("stop poll %s: %v", poll.ID, err)
-	}
-	if err := a.waitVotes(ctx); err != nil {
-		return err
-	}
-	members, err := a.refreshMembers(ctx, chatID)
+	result, err := a.groupSchedule(ctx, poll, true)
 	if err != nil {
 		return err
 	}
-	text, entities, err := a.freezeSchedule(ctx, poll.ID, members)
-	if err != nil || text == "" {
-		return err
-	}
-	if err := a.sendRich(chatID, text, entities); err != nil {
+	if err := a.sendRich(chatID, result.Text, result.Entities); err != nil {
 		return fmt.Errorf("send schedule: %w", err)
+	}
+	if err := a.store.MarkPublished(ctx, poll.ID); err != nil {
+		return err
 	}
 	log.Printf("schedule published: poll_id=%s chat_id=%d", poll.ID, chatID)
 	return nil
-}
-
-func (a *App) resendClosedSchedule(ctx context.Context, chatID int64) error {
-	poll, found, err := a.store.LatestPoll(ctx, chatID)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return errNoPoll
-	}
-	members, err := a.refreshMembers(ctx, chatID)
-	if err != nil {
-		return err
-	}
-	text, entities, err := a.scheduleFromVotes(ctx, poll.ID, members, true)
-	if err != nil || text == "" {
-		return err
-	}
-	return a.sendRich(chatID, text, entities)
 }
 
 func (a *App) runTestSchedule() {
@@ -493,116 +495,14 @@ func (a *App) publishTestSchedule(ctx context.Context) error {
 			return err
 		}
 	}
-	members, err := a.refreshMembers(ctx, chatID)
+	result, err := a.groupSchedule(ctx, poll, false)
 	if err != nil {
 		return err
 	}
-	text, entities, err := a.scheduleFromVotes(ctx, poll.ID, members, false)
-	if err != nil || text == "" {
-		return err
-	}
-	if err := a.sendRich(chatID, text, entities); err != nil {
-		return fmt.Errorf("send test schedule: %w", err)
-	}
-	log.Printf("test schedule published: poll_id=%s chat_id=%d closed=%t", poll.ID, chatID, poll.Closed)
-	return nil
+	return a.sendRich(chatID, result.Text, result.Entities)
 }
 
-func (a *App) freezeSchedule(ctx context.Context, pollID string, members []Participant) (string, []tgbotapi.MessageEntity, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	return a.scheduleFromVotes(ctx, pollID, members, true)
-}
-
-func (a *App) scheduleFromVotes(ctx context.Context, pollID string, members []Participant, commit bool) (string, []tgbotapi.MessageEntity, error) {
-	votes, err := a.store.ListVotes(ctx, pollID)
-	if err != nil {
-		return "", nil, err
-	}
-	now := time.Now().In(a.loc)
-	ballots := filterBallots(ballotsFromVotes(votes), members)
-	plan, err := planWeekend(now, a.cfg.SessionHour, a.cfg.SessionMinute, a.cfg.SessionMinutes, ballots)
-	if errors.Is(err, errNoDayVotes) || errors.Is(err, errNotEnoughPeople) {
-		if clearErr := a.store.DeleteDuty(ctx, pollID); clearErr != nil {
-			return "", nil, clearErr
-		}
-		if commit {
-			if closeErr := a.store.ClosePoll(ctx, pollID, now.UTC()); closeErr != nil {
-				return "", nil, closeErr
-			}
-		}
-		if errors.Is(err, errNotEnoughPeople) {
-			log.Printf("schedule skipped: poll_id=%s has fewer than two people on every day", pollID)
-			text, entities := formatNotEnough()
-			return text, entities, nil
-		}
-		log.Printf("schedule skipped: poll_id=%s has no day votes", pollID)
-		text, entities := formatNoSession(members)
-		return text, entities, nil
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	duty, err := a.rememberDuty(ctx, pollID, plan, ballots, now)
-	if err != nil {
-		return "", nil, err
-	}
-	if commit {
-		if err := a.store.ClosePoll(ctx, pollID, now.UTC()); err != nil {
-			return "", nil, err
-		}
-	}
-	for _, day := range plan.Days {
-		log.Printf("schedule day: poll_id=%s date=%s people=%d", pollID, day.Date.Format("2006-01-02"), len(day.People))
-	}
-	log.Printf("schedule duty: poll_id=%s user_id=%d", pollID, duty.ID)
-	text, entities := formatWeekend(plan, duty, a.cfg.SessionHour, a.cfg.SessionMinute, a.cfg.SessionMinutes)
-	return text, entities, nil
-}
-
-// rememberDuty reuses the duty stored for this poll when the votes are unchanged
-// and that person is still scheduled. Otherwise it selects from the current pool
-// and replaces the stored choice. created_at stays put while the same person remains.
-func (a *App) rememberDuty(ctx context.Context, pollID string, plan weekendPlan, ballots []ballot, now time.Time) (Participant, error) {
-	history, err := a.store.ListDuty(ctx)
-	if err != nil {
-		return Participant{}, err
-	}
-	stored, found, err := a.store.DutyByPoll(ctx, pollID)
-	if err != nil {
-		return Participant{}, err
-	}
-	var storedPtr *store.DutyAssignment
-	if found {
-		storedPtr = &stored
-	}
-	state := voteState(ballots)
-	duty, replaced, err := resolveDuty(dutyPool(plan), state, storedPtr, historyWithoutPoll(history, pollID))
-	if err != nil {
-		return Participant{}, err
-	}
-	date := plan.Days[0].Date.Format("2006-01-02")
-	createdAt := now.UTC()
-	if found && duty.ID == stored.UserID {
-		createdAt = stored.CreatedAt
-	}
-	if !found || replaced || stored.DutyDate != date || stored.Username != duty.Username || stored.UserID != duty.ID || stored.VoteState != state {
-		if err := a.store.SaveDuty(ctx, store.DutyAssignment{
-			DutyDate:  date,
-			PollID:    pollID,
-			UserID:    duty.ID,
-			Username:  duty.Username,
-			VoteState: state,
-			CreatedAt: createdAt,
-		}); err != nil {
-			return Participant{}, err
-		}
-	}
-	return duty, nil
-}
-
-func (a *App) refreshMembers(ctx context.Context, chatID int64) ([]Participant, error) {
+func (a *App) groupMembers(ctx context.Context, chatID int64, update bool) ([]Participant, error) {
 	voters, err := a.store.ListKnownVoters(ctx, chatID)
 	if err != nil {
 		return nil, err
@@ -622,6 +522,9 @@ func (a *App) refreshMembers(ctx context.Context, chatID int64) ([]Participant, 
 		}
 		if !memberInChat(member.Status, member.IsMember) {
 			log.Printf("remove voter who left the group: chat_id=%d user_id=%d status=%s", chatID, voter.UserID, member.Status)
+			if !update {
+				continue
+			}
 			if err := a.store.ForgetVoter(ctx, chatID, voter.UserID); err != nil {
 				return nil, err
 			}
@@ -635,7 +538,7 @@ func (a *App) refreshMembers(ctx context.Context, chatID int64) ([]Participant, 
 				username = member.User.UserName
 			}
 		}
-		if username != voter.Username {
+		if update && username != voter.Username {
 			if err := a.store.RememberVoter(ctx, store.KnownVoter{
 				ChatID:   chatID,
 				UserID:   voter.UserID,

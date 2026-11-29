@@ -136,27 +136,10 @@ func ballotsFromVotes(votes []store.Vote) []ballot {
 // paired day is possible, and then so the two days are as even as possible.
 // A person is never scheduled on both Saturday and Sunday.
 func planWeekend(now time.Time, hour, minute, duration int, votes []ballot) (weekendPlan, error) {
-	var saturdayOnly, sundayOnly, both []Participant
-	for _, vote := range votes {
-		onSaturday, onSunday := dayChoice(vote.Options)
-		if !onSaturday && !onSunday {
-			continue
-		}
-		person := Participant{ID: vote.UserID, Username: vote.Username, FirstName: vote.FirstName}
-		switch {
-		case onSaturday && onSunday:
-			both = append(both, person)
-		case onSaturday:
-			saturdayOnly = append(saturdayOnly, person)
-		default:
-			sundayOnly = append(sundayOnly, person)
-		}
-	}
-	if len(saturdayOnly)+len(sundayOnly)+len(both) == 0 {
+	saturday, sunday := splitDays(votes)
+	if len(saturday)+len(sunday) == 0 {
 		return weekendPlan{}, errNoDayVotes
 	}
-	sortParticipants(both)
-	saturday, sunday := assignDualVoters(saturdayOnly, sundayOnly, both)
 	var days []daySchedule
 	for _, side := range []struct {
 		people  []Participant
@@ -181,40 +164,50 @@ func planWeekend(now time.Time, hour, minute, duration int, votes []ballot) (wee
 	return weekendPlan{Days: days}, nil
 }
 
-// assignDualVoters puts each person who voted for both days onto one day.
-// Bit i of the mask sends both[i] to Sunday; an unset bit sends them to Saturday.
-// The first equally good mask wins, so ties prefer Saturday.
+func splitDays(votes []ballot) (saturday, sunday []Participant) {
+	var saturdayOnly, sundayOnly, both []Participant
+	for _, vote := range votes {
+		onSaturday, onSunday := dayChoice(vote.Options)
+		if !onSaturday && !onSunday {
+			continue
+		}
+		person := Participant{ID: vote.UserID, Username: vote.Username, FirstName: vote.FirstName}
+		switch {
+		case onSaturday && onSunday:
+			both = append(both, person)
+		case onSaturday:
+			saturdayOnly = append(saturdayOnly, person)
+		default:
+			sundayOnly = append(sundayOnly, person)
+		}
+	}
+	sortParticipants(both)
+	return assignDualVoters(saturdayOnly, sundayOnly, both)
+}
+
+// For each possible Sunday headcount, the sorted prefix reproduces the
+// original tie-break without enumerating every subset of flexible voters.
 func assignDualVoters(saturdayOnly, sundayOnly, both []Participant) (saturday, sunday []Participant) {
-	bestSingletons := 3
-	bestDiff := int(^uint(0) >> 1)
-	for mask := 0; mask < 1<<len(both); mask++ {
-		sat := append([]Participant{}, saturdayOnly...)
-		sun := append([]Participant{}, sundayOnly...)
-		for i, person := range both {
-			if mask&(1<<i) != 0 {
-				sun = append(sun, person)
-			} else {
-				sat = append(sat, person)
-			}
-		}
+	bestSingletons, bestDiff, bestCount := 3, 0, 0
+	for count := 0; count <= len(both); count++ {
+		sat, sun := len(saturdayOnly)+len(both)-count, len(sundayOnly)+count
 		singletons := 0
-		if len(sat) == 1 {
+		if sat == 1 {
 			singletons++
 		}
-		if len(sun) == 1 {
+		if sun == 1 {
 			singletons++
 		}
-		diff := len(sat) - len(sun)
+		diff := sat - sun
 		if diff < 0 {
 			diff = -diff
 		}
 		if singletons < bestSingletons || (singletons == bestSingletons && diff < bestDiff) {
-			bestSingletons = singletons
-			bestDiff = diff
-			saturday = sat
-			sunday = sun
+			bestSingletons, bestDiff, bestCount = singletons, diff, count
 		}
 	}
+	saturday = append(saturdayOnly, both[bestCount:]...)
+	sunday = append(sundayOnly, both[:bestCount]...)
 	sortParticipants(saturday)
 	sortParticipants(sunday)
 	return saturday, sunday
@@ -423,8 +416,8 @@ func upcomingSessionDates(now time.Time, weekdays []time.Weekday, hour, minute, 
 					seen[key] = struct{}{}
 					dates = append(dates, day)
 				}
+				break
 			}
-			break
 		}
 	}
 	sort.Slice(dates, func(i, j int) bool { return dates[i].Before(dates[j]) })

@@ -8,3 +8,5 @@ sql:
         package: "sqlcgen"
         out: "internal/store/sqlcgen"
         emit_db_tags: true
+        rename:
+          option_ids: OptionIDs

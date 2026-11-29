@@ -39,3 +39,13 @@ CREATE TABLE IF NOT EXISTS duty_history (
     vote_state TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS schedules (
+    poll_id TEXT PRIMARY KEY REFERENCES polls(poll_id),
+    snapshot TEXT NOT NULL,
+    published INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS poll_reminders (
+    poll_id TEXT PRIMARY KEY REFERENCES polls(poll_id)
+);

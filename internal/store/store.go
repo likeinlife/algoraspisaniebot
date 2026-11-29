@@ -73,7 +73,7 @@ func ensureDutyColumns(ctx context.Context, db *sqlx.DB) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	hasPoll := false
 	hasVoteState := false
 	for rows.Next() {
@@ -347,14 +347,18 @@ func (s *Store) DutyByPoll(ctx context.Context, pollID string) (DutyAssignment, 
 }
 
 func (s *Store) SaveDuty(ctx context.Context, item DutyAssignment) error {
-	return s.queries.InsertDuty(ctx, sqlcgen.InsertDutyParams{
+	return s.queries.InsertDuty(ctx, dutyParams(item))
+}
+
+func dutyParams(item DutyAssignment) sqlcgen.InsertDutyParams {
+	return sqlcgen.InsertDutyParams{
 		DutyDate:  item.DutyDate,
 		PollID:    item.PollID,
 		UserID:    item.UserID,
 		Username:  item.Username,
 		VoteState: item.VoteState,
 		CreatedAt: formatTime(item.CreatedAt),
-	})
+	}
 }
 
 func (s *Store) DeleteDuty(ctx context.Context, pollID string) error {

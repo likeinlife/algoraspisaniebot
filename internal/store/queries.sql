@@ -102,3 +102,29 @@ ON CONFLICT (poll_id) DO UPDATE SET
 -- name: DeleteDutyByPoll :exec
 DELETE FROM duty_history
 WHERE poll_id = sqlc.arg(poll_id);
+
+-- name: ListPeriodPolls :many
+SELECT * FROM polls
+WHERE chat_id = sqlc.arg(chat_id) AND created_at >= sqlc.arg(since) AND created_at < sqlc.arg(until)
+ORDER BY created_at, poll_id;
+
+-- name: GetSnapshot :one
+SELECT snapshot FROM schedules WHERE poll_id = ?;
+
+-- name: FreezeSnapshot :exec
+INSERT INTO schedules (poll_id, snapshot) VALUES (?, ?);
+
+-- name: MarkPublished :exec
+UPDATE schedules SET published = 1 WHERE poll_id = ?;
+
+-- name: PublishedSnapshots :many
+SELECT s.snapshot FROM schedules s JOIN polls p USING (poll_id)
+WHERE p.chat_id = sqlc.arg(chat_id) AND s.published = 1 AND p.poll_id != sqlc.arg(exclude_poll)
+ORDER BY p.created_at, p.poll_id;
+
+-- name: ClaimReminder :execrows
+INSERT OR IGNORE INTO poll_reminders (poll_id)
+SELECT p.poll_id FROM polls p WHERE p.poll_id = sqlc.arg(poll_id) AND p.closed_at = '';
+
+-- name: ReleaseReminder :exec
+DELETE FROM poll_reminders WHERE poll_id = ?;
