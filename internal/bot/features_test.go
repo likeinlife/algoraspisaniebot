@@ -90,6 +90,8 @@ func seedPoll(t *testing.T, a *App, options ...string) {
 func TestPrivateSandboxAndStats(t *testing.T) {
 	a, telegram := testApp(t)
 	ctx := context.Background()
+	a.cfg.AdminIDs = []int64{1, 2}
+	telegram.role = "member"
 	seedPoll(t, a, "0", "0,1", "2")
 	dm := func(id int64, cmd string) string {
 		t.Helper()
@@ -121,13 +123,12 @@ func TestPrivateSandboxAndStats(t *testing.T) {
 	if msg := dm(1, "/stats "+time.Now().In(a.loc).Format(time.DateOnly)); !strings.Contains(msg, "сб 2, вс 0") {
 		t.Fatal(msg)
 	}
-	telegram.role = "member"
+	telegram.role = "creator"
 	for _, cmd := range []string{"/stats", "/sandbox пусто"} {
-		if msg := dm(1, cmd); !strings.Contains(msg, "доступна администраторам") {
+		if msg := dm(3, cmd); !strings.Contains(msg, "доступна администраторам") {
 			t.Fatal(msg)
 		}
 	}
-	telegram.role = "creator"
 	if msg := dm(1, "/sandbox"); !strings.Contains(msg, "Аня — суббота") {
 		t.Fatal(msg)
 	}

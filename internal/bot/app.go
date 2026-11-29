@@ -30,6 +30,7 @@ const (
 )
 
 type Config struct {
+	AdminIDs         []int64
 	SchedulerEnabled bool
 	CronSpec         string
 	Timezone         string

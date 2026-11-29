@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -21,6 +22,11 @@ func main() {
 	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
 	if token == "" {
 		log.Fatal("TELEGRAM_BOT_TOKEN is required")
+	}
+
+	adminIDs, err := parseAdminIDs(os.Getenv("TELEGRAM_ADMIN_IDS"))
+	if err != nil {
+		log.Fatalf("TELEGRAM_ADMIN_IDS: %v", err)
 	}
 
 	path := envOr("SQLITE_PATH", "./data/bot.db")
@@ -59,6 +65,7 @@ func main() {
 	}
 
 	app, err := bot.New(api, db, bot.Config{
+		AdminIDs:         adminIDs,
 		SchedulerEnabled: envBool("POLL_SCHEDULER_ENABLED", true),
 		CronSpec:         envOr("POLL_CRON", "0 12 * * 5"),
 		Timezone:         envOr("TIMEZONE", "Europe/Moscow"),
@@ -96,4 +103,19 @@ func envBool(key string, fallback bool) bool {
 		log.Fatalf("%s must be true or false: %v", key, err)
 	}
 	return parsed
+}
+
+func parseAdminIDs(raw string) ([]int64, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var ids []int64
+	for _, field := range strings.Split(raw, ",") {
+		id, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("expected a positive Telegram user ID, got %q", field)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }

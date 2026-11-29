@@ -12,7 +12,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-const privateHelp = "Команды администратора привязанной группы\n/stats — сводка\n/stats ГГГГ-ММ-ДД — неделя с указанной датой\n/sandbox — личный черновик расписания."
+const privateHelp = "Команды администратора бота\n/stats — сводка\n/stats ГГГГ-ММ-ДД — неделя с указанной датой\n/sandbox — личный черновик расписания."
 const sandboxHelp = "/sandbox пусто — очистить черновик\n/sandbox копия — взять голоса последнего опроса\n/sandbox сб Аня — добавить или изменить голос (сб, вс или оба)\n/sandbox убрать Аня — удалить голос"
 
 func (a *App) handlePrivate(ctx context.Context, m *tgbotapi.Message, command string) error {
@@ -24,22 +24,18 @@ func (a *App) handlePrivate(ctx context.Context, m *tgbotapi.Message, command st
 	default:
 		return nil
 	}
+	if m.From == nil || m.From.ID != dest {
+		return nil
+	}
+	if !slices.Contains(a.cfg.AdminIDs, m.From.ID) {
+		return a.send(dest, "Эта команда доступна администраторам бота.")
+	}
 	group, err := a.store.ChatID(ctx)
 	if err != nil {
 		return err
 	}
 	if group == 0 {
 		return a.send(dest, "Сначала привяжите группу командой /chat_id в группе.")
-	}
-	if m.From == nil || m.From.ID != dest {
-		return nil
-	}
-	member, err := a.api.GetChatMember(tgbotapi.GetChatMemberConfig{ChatConfigWithUser: tgbotapi.ChatConfigWithUser{ChatID: group, UserID: m.From.ID}})
-	if err != nil {
-		return a.send(dest, "Не удалось проверить права в группе. Попробуйте позже.")
-	}
-	if member.Status != "creator" && member.Status != "administrator" {
-		return a.send(dest, "Эта команда доступна администраторам привязанной группы.")
 	}
 	args := strings.Fields(m.Text)[1:]
 	if command == "stats" {
